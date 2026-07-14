@@ -1,0 +1,3 @@
+[submodule "vendor/pipeline"]
+	path = vendor/pipeline
+	url = https://github.com/kasyap-tumuluri/deid-pipeline.git
