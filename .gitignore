@@ -1,0 +1,24 @@
+# --- Transcripts / working data: NEVER committed, excluded before anything else ---
+# No transcript or text ever leaves the machine; nothing under data/ or output/
+# is ever checked into version control.
+data/
+output/
+
+# --- Python ---
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- Secrets / env ---
+.env
+.env.*
+*.key
+*.pem
+
+# --- OS junk ---
+.DS_Store
+Thumbs.db
