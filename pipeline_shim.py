@@ -40,7 +40,12 @@ if PIPELINE_SRC not in sys.path:
 #   * `detect_indirect` — the frozen regex/spaCy indirect rules
 #   * `detect_llm`      — the local-LLM indirect detector (localhost Ollama;
 #                         no text leaves the machine)
-from detectors import Span, detect  # noqa: E402  (pinned; import after path insert)
+from chunking import (  # noqa: E402  (pinned; import after path insert)
+    CHUNK_BUDGET_CHARS,
+    CHUNK_OVERLAP_CHARS,
+    chunk,
+)
+from detectors import Span, detect  # noqa: E402  (pinned)
 from indirect_detectors import detect_indirect  # noqa: E402  (pinned)
 from llm_detector import detect_llm  # noqa: E402  (pinned)
 from scoring import (  # noqa: E402
@@ -56,6 +61,9 @@ from scoring import (  # noqa: E402
 __all__ = [
     "PIPELINE_ROOT",
     "PIPELINE_SRC",
+    "CHUNK_BUDGET_CHARS",
+    "CHUNK_OVERLAP_CHARS",
+    "chunk",
     "Span",
     "detect",
     "detect_indirect",

@@ -1,0 +1,150 @@
+"""CLI for the DECISION GATE instrument.
+
+    python review.py detect data/transcripts/foo.txt   # run pipeline, cache highlights
+    python review.py review data/transcripts/foo.txt   # review cached highlights (TUI)
+    python review.py run    data/transcripts/foo.txt   # detect (cache-aware) + review
+
+Everything reads and writes locally. ABSOLUTE RULE: no transcript text leaves
+the machine — detection is spaCy in-process plus Ollama on 127.0.0.1.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+
+from instrument.detection import DetectionRun, load_run, run_detection, save_run
+from instrument.ingest import Transcript, load_transcript
+from instrument.metrics import build_report, write_report
+from instrument.resume import load_resume_state
+from instrument.session import ReviewState, is_done
+
+DEFAULT_OUTPUT_DIR = "output"
+
+
+def _detect(transcript: Transcript, output_dir: str) -> DetectionRun:
+    cached = load_run(transcript, output_dir=output_dir)
+    if cached is not None:
+        print(f"Using cached detections for {transcript.doc_id}")
+        return cached
+
+    started = time.monotonic()
+
+    def progress(done: int, total: int) -> None:
+        elapsed = time.monotonic() - started
+        print(f"\r  LLM chunk {done}/{total} ({elapsed:6.1f}s elapsed)", end="", flush=True)
+
+    print(f"Detecting on {transcript.doc_id} ({len(transcript.text)} chars)…")
+    run = run_detection(transcript, progress=progress)
+    print()
+    path = save_run(run, transcript, output_dir=output_dir)
+    print(
+        f"  {len(run.highlights)} highlights"
+        f" (direct {run.direct_seconds}s, llm {run.llm_seconds}s over {run.llm_chunks} chunks)"
+    )
+    print(f"  cached -> {path}")
+    return run
+
+
+def _resume_state(transcript: Transcript, run: DetectionRun, output_dir: str):
+    """Prior partial state for --resume, or None to start fresh."""
+    try:
+        state = load_resume_state(transcript.doc_id, run.highlights, output_dir=output_dir)
+    except ValueError as e:
+        raise SystemExit(f"error: cannot resume — {e}") from e
+    if state is None:
+        print("No saved review to resume — starting fresh.")
+        return None
+    if is_done(state):
+        raise SystemExit(
+            "error: the latest saved review is already complete — nothing to resume"
+        )
+    print(f"Resuming at highlight {len(state.decisions) + 1}/{state.total}.")
+    return state
+
+
+def _review(transcript: Transcript, run: DetectionRun, output_dir: str, *, resume: bool) -> int:
+    if not run.highlights:
+        print("0 highlights — nothing to review; writing an empty report.")
+        state, aborted = ReviewState(total=0, decisions=()), False
+    else:
+        from instrument.tui import run_review  # lazy: curses needs a real terminal
+
+        prior = _resume_state(transcript, run, output_dir) if resume else None
+        state, aborted = run_review(transcript, run, prior)
+
+    report = build_report(
+        doc_id=transcript.doc_id,
+        doc_path=transcript.path,
+        doc_chars=len(transcript.text),
+        highlights=run.highlights,
+        state=state,
+        detection_meta={
+            "detected_at": run.detected_at,
+            "direct_seconds": run.direct_seconds,
+            "llm_seconds": run.llm_seconds,
+            "llm_chunks": run.llm_chunks,
+        },
+    )
+    path = write_report(report, output_dir=output_dir)
+
+    totals, gate = report["totals"], report["gate"]
+    print(f"\n{'PARTIAL ' if aborted else ''}review of {transcript.doc_id}:")
+    print(f"  highlights {totals['highlights']}  kept {totals['keeps']}  dismissed {totals['dismisses']}")
+    print(f"  dismissal rate {totals['dismissal_rate']:.1%}  (gate {gate['threshold']:.0%}: "
+          f"{'EXCEEDED' if gate['exceeded'] else 'within'})")
+    _print_source_breakdown(report["per_source"])
+    print(f"  report -> {path}")
+    return 0
+
+
+def _print_source_breakdown(per_source: dict) -> None:
+    """Worst dismissal offenders first — this is what 'cut patterns' acts on."""
+    rows = sorted(
+        per_source.items(), key=lambda kv: (-kv[1]["dismissal_rate"], -kv[1]["dismissed"])
+    )
+    if not rows:
+        return
+    print("  per source (dismissal-heavy first):")
+    for source, b in rows:
+        print(
+            f"    {source:<24} shown {b['shown']:>4}  kept {b['kept']:>4}"
+            f"  dismissed {b['dismissed']:>4}  ({b['dismissal_rate']:.1%})"
+        )
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="DECISION GATE measurement instrument")
+    parser.add_argument("command", choices=("detect", "review", "run"))
+    parser.add_argument("transcript", help="path to a plain .txt transcript")
+    parser.add_argument("--output-dir", default=DEFAULT_OUTPUT_DIR)
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="continue from the latest saved (partial) review of this transcript",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        transcript = load_transcript(args.transcript)
+    except (FileNotFoundError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+    if args.command == "detect":
+        _detect(transcript, args.output_dir)
+        return 0
+
+    if args.command == "review":
+        run = load_run(transcript, output_dir=args.output_dir)
+        if run is None:
+            print("error: no cached detections for this transcript — run `detect` first", file=sys.stderr)
+            return 2
+        return _review(transcript, run, args.output_dir, resume=args.resume)
+
+    run = _detect(transcript, args.output_dir)
+    return _review(transcript, run, args.output_dir, resume=args.resume)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
