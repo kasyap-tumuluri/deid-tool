@@ -308,3 +308,28 @@ Across `nps_vasquez` (726) + `nps_luff` (878) = 1,604 highlights, by source:
 `spacy:DATE` 9%, `spacy:GPE` 8%, `spacy:FAC` 2%, `spacy:LOC` 1%, `regex:ID` 0%.
 NAME is ~half the load and (F1) the clean part; the noise concentrates in
 QUASI + ORG (40% of load). This is the cut-list picture at corpus scale.
+
+---
+
+## Cut decision — basis (2026-07-20)
+
+Direction (2026-07-20): proceed with the ORG/QUASI/DATE cut on council evidence
+alone. **What the cut rests on, stated plainly:**
+
+- The cut is justified by a **local council majority applying `docs/REVIEW_RUBRIC.md`**
+  (Safe Harbor). F3's council flags exactly these patterns; per direction the
+  council is being **expanded from 4 to 10 local models** (F4, pending) to
+  strengthen the basis before the cut is scored.
+- **NO human has verified the council's verdicts.** Zero human KEEP/DISMISS labels
+  exist for these spans.
+- **The council's agreement with human judgment on this task is UNMEASURED.** The
+  spot-check tool (`scripts/council/spot_check.py`) that would measure it was built
+  but deliberately not run before the cut.
+- This is **model evidence only.** It does **not** measure the charter DECISION GATE
+  (instrumented human dismissal rate on a full real document), which remains
+  UNMEASURED — see the Provenance section above, which this does not touch.
+
+The cut is scored **exactly once** on a **sealed, pre-registered** sample
+(`docs/CUT_PREREGISTRATION.md`: seed `20260721`, recall loss + precision gain,
+accept iff recall loss ≤ 2%). The pattern change is implemented in **deid-pipeline**
+as a new reviewed pin — never edited from this repo.
