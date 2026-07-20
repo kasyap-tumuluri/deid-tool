@@ -1,4 +1,5 @@
 # CLAUDE.md — Product Phase (deid-tool)
+Read through all docs to get a full understanding of repository. All tasks should be documented. A task/feature/idea is not complete until it is documented.
 
 ## PURPOSE
 Validation is complete (see deid-validation). This repo builds the product: a

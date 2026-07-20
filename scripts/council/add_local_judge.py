@@ -1,14 +1,22 @@
-"""Add one local Ollama model as a judge on the persisted council sample.
+"""Judge the persisted council sample with one local Ollama model.
 
-Usage:  .venv/bin/python scripts/council/add_local_judge.py gemma2:9b
+Usage:
+  .venv/bin/python scripts/council/add_local_judge.py gemma2:9b
+  .venv/bin/python scripts/council/add_local_judge.py gemma2:9b \
+      --rubric-file scripts/council/rubric_safe_harbor.txt \
+      --out-dir output/council_sh
 
-Reads  output/council/council_sample.json  (the seeded 86-item sample)
-Writes output/council/local_<model>.json    ([{id, verdict}])
+Reads  <sample>              (default output/council/council_sample.json)
+Writes <out-dir>/local_<model>.json    ([{id, verdict}])
 
-Fully local (127.0.0.1 Ollama) — honors the absolute rule; the same rubric the
-cloud judges used, so a new judge is directly comparable. Re-run analyze.py
-afterward to fold the new judge into the comparison.
+Fully local (127.0.0.1 Ollama) — honors the absolute rule. With no --rubric-file
+it uses the original personal-identifier-only rubric (the F2 method, byte
+identical); --rubric-file swaps in another FIXED rubric (e.g. HIPAA Safe Harbor)
+so the same tested judging path yields a comparable council under a different
+policy, and --out-dir keeps those verdicts in a separate namespace. Re-run
+analyze.py (pointed at the same --out-dir) afterward to fold the judge in.
 """
+import argparse
 import json
 import os
 import re
@@ -19,7 +27,9 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 COUNCIL = os.path.join(REPO, "output", "council")
 OLLAMA = "http://127.0.0.1:11434/api/generate"
 
-RUBRIC = """You are one independent judge for a de-identification tool. Classify ONE flagged text span as KEEP or DISMISS under this FIXED rubric (do not invent your own policy).
+# The original F2 rubric (personal-identifier-only). Kept inline so the default
+# invocation reproduces F2 exactly; --rubric-file overrides it with another policy.
+DEFAULT_RUBRIC = """You are one independent judge for a de-identification tool. Classify ONE flagged text span as KEEP or DISMISS under this FIXED rubric (do not invent your own policy).
 
 KEEP = genuine PERSONAL identifier: a real person's name; a specific calendar date or year (e.g. "June 20, 2020", "1977"); a granular locality tied to specific people (a specific small county/town/neighborhood); a personal ID number.
 DISMISS (false positive):
@@ -33,9 +43,9 @@ DISMISS (false positive):
 Answer with EXACTLY ONE WORD: KEEP or DISMISS."""
 
 
-def ask(model, item):
+def ask(model, item, rubric):
     span = item["text"]
-    prompt = (f"{RUBRIC}\n\nFlagged span: \"{span}\"\n"
+    prompt = (f"{rubric}\n\nFlagged span: \"{span}\"\n"
               f"Detector type(s): {', '.join(item['types'])}\n"
               f"Context: ...{item['left_context']}[[{span}]]{item['right_context']}...\n\n"
               f"Your one-word verdict (KEEP or DISMISS):")
@@ -49,15 +59,22 @@ def ask(model, item):
 
 
 def main():
-    if len(sys.argv) != 2:
-        sys.exit("usage: add_local_judge.py <ollama-model>  e.g. gemma2:9b")
-    model = sys.argv[1]
-    items = json.load(open(os.path.join(COUNCIL, "council_sample.json")))
+    ap = argparse.ArgumentParser(description="Judge the council sample with one local model")
+    ap.add_argument("model", help="ollama model, e.g. gemma2:9b")
+    ap.add_argument("--rubric-file", help="path to a fixed rubric prompt; default = F2 rubric")
+    ap.add_argument("--out-dir", default=COUNCIL, help="where to write local_<model>.json")
+    ap.add_argument("--sample", default=os.path.join(COUNCIL, "council_sample.json"))
+    args = ap.parse_args()
+
+    rubric = open(args.rubric_file, encoding="utf-8").read() if args.rubric_file else DEFAULT_RUBRIC
+    os.makedirs(args.out_dir, exist_ok=True)
+
+    items = json.load(open(args.sample))
     blind = [{k: v for k, v in it.items() if k != "_my_verdict"} for it in items]
     results, keep, dismiss, bad = [], 0, 0, 0
     for it in blind:
         try:
-            v = ask(model, it)
+            v = ask(args.model, it, rubric)
         except Exception as e:  # noqa: BLE001
             v = "unparsed"
             print(f"  id={it['id']} error: {e}", file=sys.stderr)
@@ -67,12 +84,13 @@ def main():
         keep += v == "keep"
         dismiss += v == "dismiss"
         results.append({"id": it["id"], "verdict": v})
-    path = os.path.join(COUNCIL, f"local_{model.replace(':', '_').replace('.', '')}.json")
+
+    path = os.path.join(args.out_dir, f"local_{args.model.replace(':', '_').replace('.', '')}.json")
     with open(path, "w") as f:
         json.dump(results, f, indent=2)
-    print(f"{model}: keep {keep}, dismiss {dismiss}, unparsed->keep {bad}, "
+    print(f"{args.model}: keep {keep}, dismiss {dismiss}, unparsed->keep {bad}, "
           f"total {len(results)} -> {os.path.relpath(path, REPO)}")
-    print("now re-run: .venv/bin/python scripts/council/analyze.py")
+    print(f"now re-run: .venv/bin/python scripts/council/analyze.py --council-dir {os.path.relpath(args.out_dir, REPO)}")
 
 
 if __name__ == "__main__":

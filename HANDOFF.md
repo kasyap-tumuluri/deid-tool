@@ -3,55 +3,59 @@
 Snapshot for `/clear` + resume. Read this, `CLAUDE.md` (charter), and
 `FINDINGS.md` (the measurement log) first.
 
-## Where things stand (2026-07-15)
+## Where things stand (2026-07-20)
 
-The measurement instrument is **built, tested, committed, and proven** on real
-transcripts. Two findings are logged in `FINDINGS.md`:
+The measurement instrument is **built, tested (87 passing), committed, and
+proven** on real transcripts. **Direction decided: the LLM council IS the
+measurement — no human labeler.** The policy is fixed (HIPAA Safe Harbor,
+`docs/REVIEW_RUBRIC.md`). Three findings in `FINDINGS.md`:
 
-- **F1** — machine dry-pass of the FP-gate review on `nps_vasquez` (726
-  highlights): **69.6% dismissal (false-positive) rate — gate (40%) EXCEEDED.**
-  The `NAME` detector is clean (3% FP); the failure is non-person entity
-  over-detection (`spacy:ORG` 100% FP, LLM `QUASI` 84%, broad `LOCATION`/`DATE`).
-- **F2** — an independent judge council (3 cloud Claude + 3 local Ollama, same
-  rubric, 86-item stratified sample) **reproduces F1**: cloud & local majority
-  both **79.1%** FP; cloud Fleiss κ **0.931**, local **0.590** (a 3B model is the
-  weak link). Establishes reproducibility/inter-rater reliability — **not** human
-  ground truth. The credible external number still needs a human labeler.
+- **F1** — machine dry-pass on `nps_vasquez` (726): **69.6% FP — gate EXCEEDED**
+  (old personal-identifier-only rubric). `NAME` clean (3% FP); failure is
+  `spacy:ORG` 100% FP, LLM `QUASI` 84%, broad `LOCATION`/`DATE`.
+- **F2** — 6-judge council (3 cloud + 3 local Ollama, old rubric, 86-item sample)
+  reproduces F1: both majorities **79.1%** FP; cloud κ **0.931**, local **0.590**.
+- **F3** — **Safe Harbor** local-only council (4 local judges incl. new
+  `gemma2:9b`, 86-item sample): local majority **72.1% FP — gate still EXCEEDED**;
+  κ **0.660**. The policy shift (cities→KEEP) dropped it only ~7 pts from F2. Fail
+  is **policy-robust**, driven by `spacy:ORG` + `QUASI` (~40% of corpus load).
 
-Nothing edits the frozen pipeline (v2.1, `3cb56cf`). No transcript text has left
-the machine except public-domain NPS text sent to the cloud judges in F2 (a
-validation-only step, explicitly not a product-valid method).
+Nothing edits the frozen pipeline (v2.1, `3cb56cf`). All F3 judging is **local
+only** (product-valid). Cloud text left the machine only in F2 (public-domain
+NPS, validation-only, explicitly not product-valid).
 
-## Pending — what you said you'll do next session
+## Pending — next steps (council-based, no human)
 
-### 1. Add gemma2:9b as a 4th local judge (already pulled)
+Superseded: "add gemma2:9b" (done in F3) and "human FP-gate review" (dropped —
+the council is the measurement). Detecting daniel/hanna was human-review prep, now
+low priority; caches still absent.
+
+### 1. Full-corpus Safe Harbor council (the credible document-level number)
+F3 is on the 86-item **stratified** sample, which over-weights noisy types. The
+document-level rate needs the council over **all** highlights of a cache. The
+judging path already supports `--sample`/`--out-dir`/`--rubric-file`; what's
+missing is a builder that turns a `*.detections.json` cache into a
+`council_sample.json`-shaped file (fields: `id, text, left_context,
+right_context, types, sources`) with context windows. Then, **one Ollama job at a
+time** (single GPU — never concurrent with detection):
 ```
-.venv/bin/python scripts/council/add_local_judge.py gemma2:9b
-.venv/bin/python scripts/council/analyze.py          # folds gemma in automatically
+.venv/bin/python scripts/council/build_full_sample.py output/nps_vasquez-80d1954a.detections.json --out-dir output/council_vasquez_full   # TODO: this builder
+for m in llama3.1:8b mistral:7b qwen2.5:3b gemma2:9b; do
+  .venv/bin/python scripts/council/add_local_judge.py "$m" --rubric-file scripts/council/rubric_safe_harbor.txt --out-dir output/council_vasquez_full; done
+.venv/bin/python scripts/council/analyze.py --council-dir output/council_vasquez_full
 ```
-`analyze.py` auto-discovers every `output/council/{cloud,local}_*.json`, so the
-new judge is picked up on re-run. Expect the local council κ to rise above 0.590
-if gemma is a stronger judge than `qwen2.5:3b`. Then update `FINDINGS.md` F2 with
-the new local κ / majority rate.
 
-### 2. Detect nps_daniel and nps_hanna — SEQUENTIALLY, not concurrently
-Concurrent detection **failed this session**: two `llama3.1:8b` jobs on one GPU
-serialize, each chunk's latency ~doubles, and the cold first chunk blew even the
-1200s timeout. Run them one at a time, machine kept awake:
-```
-DEID_LLM_TIMEOUT_S=1200 caffeinate -i .venv/bin/python review.py detect data/transcripts/nps_daniel.txt
-DEID_LLM_TIMEOUT_S=1200 caffeinate -i .venv/bin/python review.py detect data/transcripts/nps_hanna.txt
-```
-Each caches to `output/<doc_id>.detections.json` (keyed by text SHA-256, paid
-once). daniel ≈ 84k chars / ~8 chunks, hanna ≈ 68k / ~7 chunks. Warm throughput
-~40–60s/chunk → ~15–25 min total when run one-at-a-time.
+### 2. The cut (only after the number is settled) — in deid-pipeline, not here
+F1/F2/F3 all point at the same cut-list (`docs/REVIEW_RUBRIC.md`): `spacy:ORG`
+(whole source), `llm` QUASI phrase-noise, relative/bare-year `spacy:DATE`,
+`regex:ID` shape-collisions. `spacy:GPE` is NOT a clean cut (carries real cities).
+Cuts happen in **`deid-pipeline` under pre-registered measurement**, then arrive
+here as a new reviewed pin — never edited from this repo, never via UI.
 
-### 3. (The real goal) human FP-gate review
-The instrument is ready. A human review pass is the credible external number:
-```
-.venv/bin/python review.py review data/transcripts/nps_vasquez.txt   # 726
-.venv/bin/python review.py review data/transcripts/nps_luff.txt      # 878; q to quit, --resume to continue
-```
+### 3. (Optional) widen the corpus
+Detect daniel/hanna sequentially (`DEID_LLM_TIMEOUT_S=1200 caffeinate -i
+.venv/bin/python review.py detect data/transcripts/nps_daniel.txt`, then hanna) to
+run the full-corpus council on more than vasquez. Low priority.
 
 ## Where everything lives
 

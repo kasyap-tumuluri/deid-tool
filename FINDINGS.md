@@ -11,6 +11,50 @@ detection logic.
 
 ---
 
+## Provenance — what has and has NOT been measured (read first)
+
+**The charter's DECISION GATE is a _human_ number, and it remains UNMEASURED.**
+The gate (`CLAUDE.md`) is the **instrumented dismissal rate of a human reviewer**
+on real interview text; its failure mode is *learned dismissal* — a human's prior
+flipping from "probably real" to "probably noise." That quantity requires a person
+pressing keep/dismiss in the `review.py` TUI. **No human has done so.** Zero
+highlights in this repo carry a human KEEP/DISMISS verdict.
+
+**Every finding below is model-generated, not human.** F1's 726-span result was
+produced by **Claude (a cloud LLM)** applying a rubric. F2 and F3 are **LLM
+council** verdicts (F2: 3 cloud Claude + 3 local Ollama; F3: 4 local Ollama
+models). They measure **model-vs-model agreement on a rubric** (reproducibility,
+inter-rater κ) — real and useful, but a *proxy*. An LLM council standing in for the
+reviewer is a deliberate offline/no-human design choice; it tells us how a model
+would dismiss, **not** how a human reviewer would. So, plainly:
+
+- **(a) charter gate — instrumented _human_ dismissal rate on real interview text: UNMEASURED.** No human verdicts exist.
+- **(b) what this session measured — _model-generated_ dismissal rate under the Safe Harbor rubric: 72.1% local-council majority on an 86-span sample (F3), plus F1's 726-span Claude dry-pass (69.6%) and F2's council (79.1%).**
+
+(b) failing the gate by a wide margin — robustly across two policies and four model
+families — is strong evidence the pipeline over-flags. But it is **model** evidence,
+not the human gate. **No pattern is cut in `deid-pipeline` on (b) alone.**
+
+---
+
+## Policy decision — HIPAA Safe Harbor (2026-07-19)
+
+The labeling policy the gate is measured against is now fixed: **HIPAA Safe
+Harbor** (45 CFR §164.514(b)(2)). See [`docs/REVIEW_RUBRIC.md`](docs/REVIEW_RUBRIC.md)
+for the per-detector rubric. This resolves F1 caveat 2 (policy-sensitivity):
+reviews from here on apply Safe Harbor, not the personal-identifier-only rubric.
+(The reviewer is the LLM council, not a human — see Provenance above.)
+
+**F1 and F2 below predate this decision** — they were scored under the
+personal-identifier-only rubric (which dismissed *all* geography, cities
+included). They stand as an instrument shakedown and a reproducibility/κ result,
+but the **~79% is not the Safe Harbor number**. Under Safe Harbor, cities/towns
+flip DISMISS→KEEP, so the FP rate is expected lower; whether it clears the 40%
+gate is what the Safe Harbor council (F3) measured — as a model proxy, not the
+human gate.
+
+---
+
 ## F1 — spaCy `ORG` and the LLM `QUASI` detector over-flag spoken prose (nps_vasquez)
 
 **Date:** 2026-07-15
@@ -182,3 +226,85 @@ resolution there but still reaches the same aggregate rate.
 **Method (committed):** `scripts/council/add_local_judge.py` (add a local model,
 e.g. `gemma2:9b`), `scripts/council/analyze.py` (auto-discovers all judges and
 recomputes). See `HANDOFF.md` to continue.
+
+---
+
+## F3 — Safe Harbor local council: gate still fails, driven by ORG + QUASI (nps_vasquez sample)
+
+**Date:** 2026-07-20
+**Question:** Under the now-fixed **HIPAA Safe Harbor** policy
+([`docs/REVIEW_RUBRIC.md`](docs/REVIEW_RUBRIC.md)), does a **local-only** LLM
+council clear the 40% gate **with no human labeler**? (Deliberate design: diverse
+local-LLM perspectives *instead of* human input — the whole point of the council.)
+**Method:** the same seeded **86-item stratified sample** as F2 (for
+comparability), re-judged under the Safe Harbor rubric
+(`scripts/council/rubric_safe_harbor.txt`) by **4 local Ollama judges** —
+`llama3.1:8b`, `mistral:7b`, `qwen2.5:3b`, and **`gemma2:9b` (new 4th judge,
+former HANDOFF item #1)**. Fully local, **no cloud judge** (product-valid method;
+ABSOLUTE RULE). Majority vote; Fleiss κ after.
+
+### Result: local-majority dismissal (FP) = **72.1% — gate (40%) still EXCEEDED**
+
+| judge                | dismissal (FP) rate |
+|----------------------|--------------------:|
+| `gemma2:9b` (new)    | 57.0% |
+| `mistral:7b`         | 72.1% |
+| `llama3.1:8b`\*      | 74.4% |
+| `qwen2.5:3b`         | 83.7% |
+| **local majority**   | **72.1%** |
+
+\* the detector's own model (self-consistency baseline, not independent).
+
+- **Fleiss κ (local) = 0.660** — substantial, **up from F2's 0.590**. `gemma2:9b`
+  is a stronger, more discriminating judge (most lenient at 57%) and lifts
+  agreement; it does not move the majority off the fail.
+- **63 / 86 unanimous.**
+- **vs F2** (same sample, personal-identifier-only rubric): **79.1% → 72.1%.** The
+  ~7-point drop is the Safe Harbor **city/town KEEP flip**, as predicted — and it
+  is nowhere near enough to approach the gate.
+
+### Interpretation
+
+The gate fails under Safe Harbor too, and the failure is **not policy-marginal**:
+it is driven by **`spacy:ORG`** (orgs are not Safe Harbor identifiers under *any*
+policy → ~100% FP) and **`llm` QUASI** phrase-noise. Those two sources are ~40% of
+total detector load (corpus-load analysis below) and the bulk of dismissals; **no
+labeling policy rescues them.** The remedy is the pre-specified cut-list in
+`docs/REVIEW_RUBRIC.md`, executed in **`deid-pipeline` under pre-registered
+measurement** — never a UI change.
+
+### Caveats
+
+1. **Stratified sample, not a document rate.** The 86-item sample has per-type
+   caps (15 each NAME/ORG/QUASI/LOCATION/DATE, 10 ADDRESS, 2 ID), which
+   **over-represents the noisy types** vs. a real document. On the natural corpus
+   mix — where **NAME is 45% of load at ~3% FP** — the *document-level* FP rate is
+   lower than 72%, but still far over 40% because ORG+QUASI alone are ~40% of
+   load. The precise document-level Safe Harbor number needs a **full-corpus
+   council** (all 726 highlights), which the local council now makes affordable —
+   the recommended next run.
+2. **Still LLM judges, not ground truth** (F2 caveat stands). This establishes a
+   reproducible, product-valid council verdict under an agreed policy — not
+   external truth.
+
+### What this establishes
+
+- **Does:** a local-only council (no human, no cloud) yields a **reproducible
+  Safe Harbor gate verdict** (κ 0.660). The "diverse LLM perspectives instead of a
+  human labeler" method works and ships within the ABSOLUTE RULE.
+- **Does:** the gate-fail conclusion is **policy-robust** — it survives the shift
+  from personal-identifier-only to Safe Harbor.
+- **Does NOT:** give the document-level rate (stratified sample) — full-corpus
+  council is next.
+
+**Artifacts (persistent, gitignored):** `output/council_sh/council_sample.json`
+(sample, `_my_verdict` stripped), `output/council_sh/local_{llama31_8b,mistral_7b,qwen25_3b,gemma2_9b}.json`,
+`output/council_sh/council_results.json`, `output/council_sh/run.log`.
+
+### Corpus-load analysis (2026-07-20, GPU-free, both cached transcripts)
+
+Across `nps_vasquez` (726) + `nps_luff` (878) = 1,604 highlights, by source:
+`spacy:PERSON`/NAME **45%**, `llm`/QUASI **24%**, `spacy:ORG` **16%**,
+`spacy:DATE` 9%, `spacy:GPE` 8%, `spacy:FAC` 2%, `spacy:LOC` 1%, `regex:ID` 0%.
+NAME is ~half the load and (F1) the clean part; the noise concentrates in
+QUASI + ORG (40% of load). This is the cut-list picture at corpus scale.
