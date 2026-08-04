@@ -4,6 +4,7 @@
     python review.py review data/transcripts/foo.txt   # review cached highlights (TUI)
     python review.py run    data/transcripts/foo.txt   # detect (cache-aware) + review
     python review.py redact data/transcripts/foo.txt   # write de-identified .txt from the review
+    python review.py verify                             # check the audit trail's chain integrity
 
 Everything reads and writes locally. ABSOLUTE RULE: no transcript text leaves
 the machine — detection is spaCy in-process plus Ollama on 127.0.0.1.
@@ -16,7 +17,7 @@ import json
 import sys
 import time
 
-from instrument.audit import append_event
+from instrument.audit import append_event, read_trail, verify_trail
 from instrument.detection import DetectionRun, load_run, run_detection, save_run
 from instrument.ingest import Transcript, load_transcript
 from instrument.metrics import build_report, write_report
@@ -176,10 +177,26 @@ def _redact(transcript: Transcript, output_dir: str) -> int:
     return 0
 
 
+def _verify(output_dir: str) -> int:
+    """Report audit-trail integrity for a run (chain intact / tampered)."""
+    events = read_trail(output_dir)
+    print(f"audit trail: {len(events)} event(s)")
+    ok, reason = verify_trail(output_dir)
+    if ok:
+        print("  chain OK — no tampering detected")
+        return 0
+    print(f"  CHAIN BROKEN — {reason}", file=sys.stderr)
+    return 1
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="DECISION GATE measurement instrument")
-    parser.add_argument("command", choices=("detect", "review", "run", "redact"))
-    parser.add_argument("transcript", help="path to a plain .txt transcript")
+    parser.add_argument("command", choices=("detect", "review", "run", "redact", "verify"))
+    parser.add_argument(
+        "transcript",
+        nargs="?",
+        help="path to a plain .txt transcript (not needed for `verify`)",
+    )
     parser.add_argument("--output-dir", default=DEFAULT_OUTPUT_DIR)
     parser.add_argument(
         "--resume",
@@ -187,6 +204,13 @@ def main(argv=None) -> int:
         help="continue from the latest saved (partial) review of this transcript",
     )
     args = parser.parse_args(argv)
+
+    if args.command == "verify":
+        return _verify(args.output_dir)
+
+    if args.transcript is None:
+        print(f"error: `{args.command}` requires a transcript path", file=sys.stderr)
+        return 2
 
     try:
         transcript = load_transcript(args.transcript)

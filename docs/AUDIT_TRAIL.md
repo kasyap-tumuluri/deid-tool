@@ -52,6 +52,22 @@ altered since each event was appended; it is not a signature (a party who can
 rewrite the whole file could recompute every hash) — for that, copy the trail to
 append-only or write-once storage.
 
+**Tail caveat.** An entry is protected by its *successor* committing to its hash,
+so the **last (or a lone) entry's content is not yet chain-protected** — editing it
+is only detectable once another event is appended after it. Verification of the tip
+requires an external anchor (the append-only storage above, or noting the head hash
+elsewhere).
+
+## CLI
+
+```
+python review.py verify [--output-dir DIR]
+```
+
+Prints the event count and whether the chain is intact; exits `1` (with
+`CHAIN BROKEN — <reason>` on stderr) if any entry with a successor was edited,
+reordered, or deleted.
+
 ## Boundaries
 
 Local file I/O only — no detector, no network. The audit trail is a product record,
