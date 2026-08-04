@@ -20,7 +20,8 @@ edited from deid-tool):
 
 The labels are the **10-model local council majority** under `docs/REVIEW_RUBRIC.md`
 (Safe Harbor). **These are model verdicts, NOT human.** Council-vs-human agreement
-on this task is UNMEASURED (see `FINDINGS.md` Provenance). This scores the cut
+on this task is UNMEASURED (see the centralized `deid/findings/tool/FINDINGS.md`
+Provenance section). This scores the cut
 against the same standard that justifies it; it does **not** measure the charter
 gate.
 
