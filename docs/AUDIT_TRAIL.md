@@ -31,11 +31,18 @@ One JSON object per line:
 
 ## Events written today
 
+- **`detect`** — after a live detection run (not on a cache hit): highlight count,
+  timings, cache path.
 - **`review`** — after a review (partial or complete): highlight/keep/dismiss
   counts, dismissal rate, gate result, and the report path.
 - **`redact`** — after writing a de-identified transcript: kept-span count, output
   path, and the SHA-256 of the redacted file (so the artifact can be verified
   later).
+
+Every event's `details` also carries **`pipeline_pin`** — the vendored
+`vendor/pipeline` commit active when the event ran (`instrument/provenance.py`),
+so each record names the detector version. It is `null` if the pin can't be read
+(e.g. not a git checkout); reading it never fails the run.
 
 ## Tamper-evidence
 

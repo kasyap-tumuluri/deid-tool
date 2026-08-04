@@ -21,6 +21,7 @@ from instrument.audit import append_event, read_trail, verify_trail
 from instrument.detection import DetectionRun, load_run, run_detection, save_run
 from instrument.ingest import Transcript, load_transcript
 from instrument.metrics import build_report, write_report
+from instrument.provenance import pipeline_pin
 from instrument.redact import redact_report, write_redacted
 from instrument.resume import latest_report_path, load_resume_state
 from instrument.session import KEEP, ReviewState, is_done
@@ -44,6 +45,20 @@ def _detect(transcript: Transcript, output_dir: str) -> DetectionRun:
     run = run_detection(transcript, progress=progress)
     print()
     path = save_run(run, transcript, output_dir=output_dir)
+    append_event(
+        output_dir=output_dir,
+        event="detect",
+        doc_id=transcript.doc_id,
+        text_sha256=run.text_sha256,
+        details={
+            "highlights": len(run.highlights),
+            "direct_seconds": run.direct_seconds,
+            "llm_seconds": run.llm_seconds,
+            "llm_chunks": run.llm_chunks,
+            "pipeline_pin": pipeline_pin(),
+            "cache_path": path,
+        },
+    )
     print(
         f"  {len(run.highlights)} highlights"
         f" (direct {run.direct_seconds}s, llm {run.llm_seconds}s over {run.llm_chunks} chunks)"
@@ -108,6 +123,7 @@ def _review(transcript: Transcript, run: DetectionRun, output_dir: str, *, resum
             "dismissal_rate": totals["dismissal_rate"],
             "gate_exceeded": gate["exceeded"],
             "report_path": path,
+            "pipeline_pin": pipeline_pin(),
         },
     )
     print(f"\n{'PARTIAL ' if aborted else ''}review of {transcript.doc_id}:")
@@ -171,6 +187,7 @@ def _redact(transcript: Transcript, output_dir: str) -> int:
             "output_path": out,
             "output_sha256": hashlib.sha256(redacted.encode("utf-8")).hexdigest(),
             "source_report": path,
+            "pipeline_pin": pipeline_pin(),
         },
     )
     print(f"redacted {kept} kept span(s) -> {out}")
