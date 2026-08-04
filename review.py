@@ -3,6 +3,7 @@
     python review.py detect data/transcripts/foo.txt   # run pipeline, cache highlights
     python review.py review data/transcripts/foo.txt   # review cached highlights (TUI)
     python review.py run    data/transcripts/foo.txt   # detect (cache-aware) + review
+    python review.py redact data/transcripts/foo.txt   # write de-identified .txt from the review
 
 Everything reads and writes locally. ABSOLUTE RULE: no transcript text leaves
 the machine — detection is spaCy in-process plus Ollama on 127.0.0.1.
@@ -10,14 +11,16 @@ the machine — detection is spaCy in-process plus Ollama on 127.0.0.1.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 
 from instrument.detection import DetectionRun, load_run, run_detection, save_run
 from instrument.ingest import Transcript, load_transcript
 from instrument.metrics import build_report, write_report
-from instrument.resume import load_resume_state
-from instrument.session import ReviewState, is_done
+from instrument.redact import redact_report, write_redacted
+from instrument.resume import latest_report_path, load_resume_state
+from instrument.session import KEEP, ReviewState, is_done
 
 DEFAULT_OUTPUT_DIR = "output"
 
@@ -113,9 +116,40 @@ def _print_source_breakdown(per_source: dict) -> None:
         )
 
 
+def _redact(transcript: Transcript, output_dir: str) -> int:
+    """Write a de-identified transcript from the latest COMPLETE review.
+
+    Only KEEP verdicts (identifiers the human confirmed) are replaced; a partial
+    review is refused so nothing ships half-redacted."""
+    path = latest_report_path(transcript.doc_id, output_dir=output_dir)
+    if path is None:
+        print("error: no review report for this transcript — run `review` first", file=sys.stderr)
+        return 2
+    with open(path, encoding="utf-8") as f:
+        report = json.load(f)
+    if not report.get("complete"):
+        print(
+            "error: the latest review is incomplete — finish the review "
+            "(`review --resume`) before redacting",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        redacted = redact_report(report, transcript.text)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+    out = write_redacted(redacted, transcript.doc_id, output_dir=output_dir)
+    kept = sum(1 for d in report["decisions"] if d["verdict"] == KEEP)
+    print(f"redacted {kept} kept span(s) -> {out}")
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="DECISION GATE measurement instrument")
-    parser.add_argument("command", choices=("detect", "review", "run"))
+    parser.add_argument("command", choices=("detect", "review", "run", "redact"))
     parser.add_argument("transcript", help="path to a plain .txt transcript")
     parser.add_argument("--output-dir", default=DEFAULT_OUTPUT_DIR)
     parser.add_argument(
@@ -134,6 +168,9 @@ def main(argv=None) -> int:
     if args.command == "detect":
         _detect(transcript, args.output_dir)
         return 0
+
+    if args.command == "redact":
+        return _redact(transcript, args.output_dir)
 
     if args.command == "review":
         run = load_run(transcript, output_dir=args.output_dir)
