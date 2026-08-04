@@ -11,10 +11,12 @@ the machine — detection is spaCy in-process plus Ollama on 127.0.0.1.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
 
+from instrument.audit import append_event
 from instrument.detection import DetectionRun, load_run, run_detection, save_run
 from instrument.ingest import Transcript, load_transcript
 from instrument.metrics import build_report, write_report
@@ -92,6 +94,21 @@ def _review(transcript: Transcript, run: DetectionRun, output_dir: str, *, resum
     path = write_report(report, output_dir=output_dir)
 
     totals, gate = report["totals"], report["gate"]
+    append_event(
+        output_dir=output_dir,
+        event="review",
+        doc_id=transcript.doc_id,
+        text_sha256=run.text_sha256,
+        details={
+            "complete": report["complete"],
+            "highlights": totals["highlights"],
+            "keeps": totals["keeps"],
+            "dismisses": totals["dismisses"],
+            "dismissal_rate": totals["dismissal_rate"],
+            "gate_exceeded": gate["exceeded"],
+            "report_path": path,
+        },
+    )
     print(f"\n{'PARTIAL ' if aborted else ''}review of {transcript.doc_id}:")
     print(f"  highlights {totals['highlights']}  kept {totals['keeps']}  dismissed {totals['dismisses']}")
     print(f"  dismissal rate {totals['dismissal_rate']:.1%}  (gate {gate['threshold']:.0%}: "
@@ -143,6 +160,18 @@ def _redact(transcript: Transcript, output_dir: str) -> int:
 
     out = write_redacted(redacted, transcript.doc_id, output_dir=output_dir)
     kept = sum(1 for d in report["decisions"] if d["verdict"] == KEEP)
+    append_event(
+        output_dir=output_dir,
+        event="redact",
+        doc_id=transcript.doc_id,
+        text_sha256=hashlib.sha256(transcript.text.encode("utf-8")).hexdigest(),
+        details={
+            "kept_spans": kept,
+            "output_path": out,
+            "output_sha256": hashlib.sha256(redacted.encode("utf-8")).hexdigest(),
+            "source_report": path,
+        },
+    )
     print(f"redacted {kept} kept span(s) -> {out}")
     return 0
 

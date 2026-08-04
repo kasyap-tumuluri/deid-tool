@@ -1,0 +1,59 @@
+# IRB audit trail
+
+An append-only, tamper-evident record of what the tool did to each transcript —
+detection outcome, review verdicts (as counts), and redaction output — that an IRB
+reviewer can trust has not been edited after the fact. It never stores transcript
+text (ABSOLUTE RULE); it records *what happened*, not the content.
+
+Lives at `output/audit_trail.jsonl` (gitignored, local-only). Module:
+`instrument/audit.py`.
+
+## Entry shape
+
+One JSON object per line:
+
+```json
+{
+  "seq": 0,
+  "ts": "2026-08-04T21:27:04+00:00",
+  "event": "review",
+  "doc_id": "nps_vasquez-80d1954a",
+  "text_sha256": "34a83da7…",
+  "details": { "keeps": 189, "dismisses": 505, "gate_exceeded": true, "…": "…" },
+  "prev": "0000…0000"
+}
+```
+
+- `text_sha256` fingerprints the source transcript without storing it.
+- `details` holds counts / hashes / paths only — **never span text**.
+- `prev` is the SHA-256 of the previous entry's canonical JSON (`"0"*64` for the
+  first entry), forming a hash chain.
+
+## Events written today
+
+- **`review`** — after a review (partial or complete): highlight/keep/dismiss
+  counts, dismissal rate, gate result, and the report path.
+- **`redact`** — after writing a de-identified transcript: kept-span count, output
+  path, and the SHA-256 of the redacted file (so the artifact can be verified
+  later).
+
+## Tamper-evidence
+
+Because each entry commits to the previous one's hash, **editing, reordering, or
+deleting any line breaks the chain**. Verify it:
+
+```python
+from instrument.audit import verify_trail
+ok, reason = verify_trail("output")   # (True, "") if intact
+```
+
+An empty or absent trail verifies as intact. The chain proves the log has not been
+altered since each event was appended; it is not a signature (a party who can
+rewrite the whole file could recompute every hash) — for that, copy the trail to
+append-only or write-once storage.
+
+## Boundaries
+
+Local file I/O only — no detector, no network. The audit trail is a product record,
+not a DECISION GATE measurement, so it is documented here rather than in
+`findings/tool/FINDINGS.md`.
