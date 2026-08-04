@@ -84,12 +84,14 @@ def run_detection(
     ``progress(done, total)`` is called after each LLM chunk so long documents
     show liveness (charter: progress/latency handling is in scope).
     """
+    filter_quasi_fn = None
     if detect_fn is None or detect_llm_fn is None or chunk_fn is None:
         import pipeline_shim as ps  # lazy: pulls spaCy + model only when real
 
         detect_fn = detect_fn or ps.detect
         detect_llm_fn = detect_llm_fn or ps.detect_llm
         chunk_fn = chunk_fn or ps.chunk
+        filter_quasi_fn = ps.filter_quasi
 
     text = transcript.text
 
@@ -111,6 +113,14 @@ def run_detection(
         if progress is not None:
             progress(i + 1, len(chunks))
     llm_seconds = time.monotonic() - t0
+
+    # Safe Harbor QUASI keep-filter (pinned pipeline rule; wired here because the
+    # direct+llm merge is the only point that has BOTH span sets). Drops llm QUASI
+    # spans that carry no direct identifier. The RULE lives in vendor/pipeline
+    # (quasi_filter.filter_quasi) — this is orchestration only. Skipped on the fake
+    # detector path (custom detect_fn), where filter_quasi_fn is None.
+    if filter_quasi_fn is not None:
+        llm_spans = list(filter_quasi_fn(llm_spans, direct_spans))
 
     return DetectionRun(
         doc_id=transcript.doc_id,

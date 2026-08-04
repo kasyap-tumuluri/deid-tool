@@ -7,8 +7,10 @@ pipeline's own stage runners import them (``from detectors import detect``).
 
 Integrity rules:
   * No pipeline code is imported by copy. Everything comes from
-    ``vendor/pipeline`` (git submodule pinned to tag ``v2.1``,
-    commit 3cb56cf723e06ebb210200e4af93740601450366).
+    ``vendor/pipeline`` (git submodule). Pinned at commit
+    a491e45d849ecd40758b06b0ee5a7f7e29a9fe4b — the pre-registered Safe Harbor
+    ORG/QUASI/DATE cut, one commit past tag ``v2.1`` (3cb56cf). See
+    docs/CUT_PREREGISTRATION.md.
   * This file lives in the deid-tool repo only. NOTHING here edits, wraps,
     or re-implements pipeline logic — it just fixes up the import path and
     re-exports the pinned symbols unchanged.
@@ -48,6 +50,7 @@ from chunking import (  # noqa: E402  (pinned; import after path insert)
 from detectors import Span, detect  # noqa: E402  (pinned)
 from indirect_detectors import detect_indirect  # noqa: E402  (pinned)
 from llm_detector import detect_llm  # noqa: E402  (pinned)
+from quasi_filter import filter_quasi  # noqa: E402  (pinned; Safe Harbor QUASI keep-filter)
 from scoring import (  # noqa: E402
     FalsePositive,
     Miss,
@@ -68,6 +71,7 @@ __all__ = [
     "detect",
     "detect_indirect",
     "detect_llm",
+    "filter_quasi",
     "score",
     "score_overall",
     "occurrences",
