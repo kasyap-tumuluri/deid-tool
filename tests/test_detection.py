@@ -5,6 +5,8 @@ spaCy inference or a running Ollama. The real wiring is exercised by the CLI.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 
 import pytest
@@ -166,3 +168,30 @@ def test_load_run_returns_none_when_absent_or_stale(tmp_path):
 
     stale = Transcript(path=t.path, doc_id=t.doc_id, text="content changed since cache")
     assert load_run(stale, output_dir=str(tmp_path)) is None
+
+
+# --- an unusable cache means re-detect, not a traceback -------------------------
+
+
+def _cache(tmp_path, transcript, body: str):
+    path = tmp_path / f"{transcript.doc_id}.detections.json"
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def test_load_run_returns_none_for_a_corrupt_cache(tmp_path):
+    # A cache half-written by an interrupted save must not brick the document:
+    # treat it as unusable and re-detect.
+    t = Transcript(path="x.txt", doc_id="doc-abc123", text="hello")
+    _cache(tmp_path, t, '{"doc_id": "doc-abc1')
+
+    assert load_run(t, output_dir=str(tmp_path)) is None
+
+
+def test_load_run_returns_none_for_a_cache_missing_fields(tmp_path):
+    # Schema drift from an older build: valid JSON, wrong shape.
+    t = Transcript(path="x.txt", doc_id="doc-abc123", text="hello")
+    sha = hashlib.sha256(b"hello").hexdigest()
+    _cache(tmp_path, t, json.dumps({"text_sha256": sha}))
+
+    assert load_run(t, output_dir=str(tmp_path)) is None

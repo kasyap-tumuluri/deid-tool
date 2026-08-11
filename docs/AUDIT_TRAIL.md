@@ -80,3 +80,15 @@ reordered, or deleted.
 Local file I/O only — no detector, no network. The audit trail is a product record,
 not a DECISION GATE measurement, so it is documented here rather than in
 `findings/tool/FINDINGS.md`.
+
+## A malformed line is a verdict, not a crash
+
+The trail is append-only, so a line that is not valid JSON means the file was
+edited or truncated after the fact. `verify_trail` therefore **reports** it —
+`(False, "audit trail line N is not valid JSON …")` — and `review.py verify`
+prints `CHAIN BROKEN` and exits 1, exactly as it does for a hash-chain break.
+
+It never raises: detecting tampering is the command's whole job, and a traceback
+would read to an IRB reviewer as "the tool is broken" rather than "the trail was
+altered". `read_trail` itself still raises a clear `ValueError` naming the line,
+for callers that want the hard failure.

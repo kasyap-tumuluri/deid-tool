@@ -159,17 +159,33 @@ def save_run(run: DetectionRun, transcript: Transcript, *, output_dir: str) -> s
 
 
 def load_run(transcript: Transcript, *, output_dir: str) -> Optional[DetectionRun]:
-    """Load a cached run for this exact transcript content; None if absent/stale."""
+    """Load a cached run for this exact transcript content; None if unusable.
+
+    Unusable means absent, stale (content changed), corrupt (an interrupted
+    write), or written by an older schema. All of those resolve the same way —
+    re-detect — so none of them should surface as a traceback: the cache is an
+    optimisation, never a source of truth.
+    """
     path = _cache_path(transcript, output_dir)
     if not os.path.isfile(path):
         return None
-    with open(path, encoding="utf-8") as f:
-        payload = json.load(f)
+    try:
+        with open(path, encoding="utf-8") as f:
+            payload = json.load(f)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
 
     text_sha = hashlib.sha256(transcript.text.encode("utf-8")).hexdigest()
-    if payload.get("text_sha256") != text_sha:
+    if not isinstance(payload, dict) or payload.get("text_sha256") != text_sha:
         return None  # transcript content changed since this cache was written
 
+    try:
+        return _run_from_payload(payload)
+    except (KeyError, TypeError):
+        return None  # written by an older/different schema
+
+
+def _run_from_payload(payload: dict) -> DetectionRun:
     return DetectionRun(
         doc_id=payload["doc_id"],
         text_sha256=payload["text_sha256"],

@@ -42,16 +42,29 @@ def _entry_hash(entry: dict) -> str:
 
 
 def read_trail(output_dir: str) -> list:
-    """All audit entries in write order; [] if the trail does not exist yet."""
+    """All audit entries in write order; [] if the trail does not exist yet.
+
+    A line that is not valid JSON raises ValueError naming it. That is a real
+    condition, not a crash: the trail is append-only, so a malformed line means
+    the file was edited or truncated after the fact — which ``verify_trail``
+    reports as a broken chain.
+    """
     path = _audit_path(output_dir)
     if not os.path.isfile(path):
         return []
     entries = []
     with open(path, encoding="utf-8") as f:
-        for line in f:
+        for position, line in enumerate(f):
             line = line.strip()
-            if line:
+            if not line:
+                continue
+            try:
                 entries.append(json.loads(line))
+            except json.JSONDecodeError as e:
+                raise ValueError(
+                    f"audit trail line {position} is not valid JSON ({e}) — "
+                    "the file has been edited or truncated"
+                ) from e
     return entries
 
 
@@ -91,9 +104,14 @@ def append_event(
 def verify_trail(output_dir: str) -> tuple:
     """Check the hash chain end to end. Returns ``(ok, reason)``.
 
-    An intact (or empty) trail returns ``(True, "")``; any edited, reordered, or
-    deleted line yields ``(False, <where>)``."""
-    entries = read_trail(output_dir)
+    An intact (or empty) trail returns ``(True, "")``; any edited, reordered,
+    deleted, or malformed line yields ``(False, <where>)``. This never raises —
+    detecting tampering IS its job, so a corrupt line is a verdict, not an error.
+    """
+    try:
+        entries = read_trail(output_dir)
+    except ValueError as e:
+        return False, str(e)
     prev = GENESIS
     for position, entry in enumerate(entries):
         if entry.get("seq") != position:

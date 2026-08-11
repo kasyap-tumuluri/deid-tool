@@ -7,6 +7,7 @@ later edit to any line is detectable.
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -119,3 +120,38 @@ def test_entry_carries_only_counts_not_text(tmp_path):
     assert "output_sha256" in entry["details"]
     # a fingerprint and counts are fine; the raw span text never appears
     assert "text" not in entry["details"]
+
+
+# --- corrupt lines are tampering evidence, not a crash -------------------------
+
+
+def _corrupt_last_line(output_dir, keep_fraction=0.5):
+    path = os.path.join(output_dir, AUDIT_FILENAME)
+    lines = open(path, encoding="utf-8").read().splitlines()
+    lines[-1] = lines[-1][: int(len(lines[-1]) * keep_fraction)]
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def test_verify_reports_broken_chain_for_a_corrupt_line(tmp_path):
+    # The crudest tamper — truncating a line — must be REPORTED, not raised.
+    # `verify` exists to detect tampering; a traceback reads as "tool broken".
+    d = str(tmp_path)
+    append_event(output_dir=d, event="detect", doc_id="x", text_sha256="a" * 64, details={})
+    append_event(output_dir=d, event="review", doc_id="x", text_sha256="a" * 64, details={})
+    _corrupt_last_line(d)
+
+    ok, reason = verify_trail(d)
+
+    assert ok is False
+    assert "line 1" in reason
+
+
+def test_read_trail_raises_a_clear_error_on_a_corrupt_line(tmp_path):
+    d = str(tmp_path)
+    append_event(output_dir=d, event="detect", doc_id="x", text_sha256="a" * 64, details={})
+    _corrupt_last_line(d)
+
+    with pytest.raises(ValueError) as excinfo:
+        read_trail(d)
+    assert "line 0" in str(excinfo.value)

@@ -113,7 +113,7 @@ def _paint(stdscr, transcript: Transcript, run: DetectionRun, state: ReviewState
         f" {transcript.doc_id} | highlight {current_index(state) + 1}/{state.total}"
         f" | kept {keeps} dismissed {dismisses}"
     )
-    status = _status_line(state, width)
+    status = _status_line(state)
     meta = f" {' / '.join(h.types)} via {', '.join(h.sources)}"
     footer = " [k] keep   [d] dismiss   [u] undo   [q] quit (save partial)"
 
@@ -144,7 +144,7 @@ def _paint(stdscr, transcript: Transcript, run: DetectionRun, state: ReviewState
 _PROGRESS_BAR_WIDTH = 24
 
 
-def _status_line(state: ReviewState, width: int) -> str:
+def _status_line(state: ReviewState) -> str:
     """Orientation for long transcripts: how far along, and the projected time left.
 
     Intentionally shows progress and pace only — NOT the running dismissal rate
@@ -190,7 +190,7 @@ def _loop(
 
 
 def run_review(
-    transcript: Transcript, run: DetectionRun, state: ReviewState = None
+    transcript: Transcript, run: DetectionRun, state: Optional[ReviewState] = None
 ) -> Tuple[ReviewState, bool]:
     """Review every highlight in a curses session.
 

@@ -235,9 +235,11 @@ def _redact(transcript: Transcript, output_dir: str) -> int:
 
 def _verify(output_dir: str) -> int:
     """Report audit-trail integrity for a run (chain intact / tampered)."""
-    events = read_trail(output_dir)
-    print(f"audit trail: {len(events)} event(s)")
-    ok, reason = verify_trail(output_dir)
+    ok, reason = verify_trail(output_dir)  # never raises; a corrupt line is a verdict
+    try:
+        print(f"audit trail: {len(read_trail(output_dir))} event(s)")
+    except ValueError as e:
+        print(f"audit trail: unreadable — {e}", file=sys.stderr)
     if ok:
         print("  chain OK — no tampering detected")
         return 0
