@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import curses
 import time
-from typing import List, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from instrument.detection import DetectionRun
 from instrument.ingest import Transcript
@@ -17,6 +17,45 @@ from instrument.session import DISMISS, KEEP, ReviewState, current_index, decide
 CONTEXT_CHARS = 300
 
 Segment = Tuple[str, bool]  # (text, is_highlight)
+
+
+def progress_bar(done: int, total: int, width: int) -> str:
+    """A fixed-``width`` text bar like ``[####----]``; empty if too narrow.
+
+    Degrades safely: a non-positive ``total`` renders an empty bar rather than
+    dividing by zero, and ``done`` is clamped so the fill never overflows.
+    """
+    if width < 3:
+        return ""
+    inner = width - 2
+    filled = 0 if total <= 0 else round(inner * done / total)
+    filled = max(0, min(inner, filled))
+    return "[" + "#" * filled + "-" * (inner - filled) + "]"
+
+
+def eta_seconds(seconds: Sequence[float], remaining: int) -> Optional[float]:
+    """Projected seconds left: median time per decided highlight × ``remaining``.
+
+    Median (not mean) so a single long pause — a reviewer thinking, or stepping
+    away — doesn't distort the estimate. Zero-second samples are excluded (an
+    undecided/instant entry is not a real pace). ``None`` when unmeasurable.
+    """
+    timed = sorted(s for s in seconds if s > 0)
+    if not timed or remaining <= 0:
+        return None
+    mid = len(timed) // 2
+    median = timed[mid] if len(timed) % 2 else (timed[mid - 1] + timed[mid]) / 2
+    return median * remaining
+
+
+def format_duration(seconds: float) -> str:
+    """Compact human duration: ``~45s`` / ``~3m20s`` / ``~1h0m``."""
+    total = int(seconds)
+    if total < 60:
+        return f"~{total}s"
+    if total < 3600:
+        return f"~{total // 60}m{total % 60}s"
+    return f"~{total // 3600}h{(total % 3600) // 60}m"
 
 
 def window_bounds(*, text_len: int, start: int, end: int, ctx: int = CONTEXT_CHARS) -> Tuple[int, int]:
@@ -74,13 +113,15 @@ def _paint(stdscr, transcript: Transcript, run: DetectionRun, state: ReviewState
         f" {transcript.doc_id} | highlight {current_index(state) + 1}/{state.total}"
         f" | kept {keeps} dismissed {dismisses}"
     )
+    status = _status_line(state, width)
     meta = f" {' / '.join(h.types)} via {', '.join(h.sources)}"
     footer = " [k] keep   [d] dismiss   [u] undo   [q] quit (save partial)"
 
     _safe_add(stdscr, 0, header[: width - 1], curses.A_BOLD)
-    _safe_add(stdscr, 1, meta[: width - 1], curses.A_DIM)
+    _safe_add(stdscr, 1, status[: width - 1], curses.A_DIM)
+    _safe_add(stdscr, 2, meta[: width - 1], curses.A_DIM)
 
-    row = 3
+    row = 4
     for segments in layout_lines(
         transcript.text, hl_start=h.start, hl_end=h.end, width=width - 2
     ):
@@ -98,6 +139,25 @@ def _paint(stdscr, transcript: Transcript, run: DetectionRun, state: ReviewState
 
     _safe_add(stdscr, height - 1, footer[: width - 1], curses.A_BOLD)
     stdscr.refresh()
+
+
+_PROGRESS_BAR_WIDTH = 24
+
+
+def _status_line(state: ReviewState, width: int) -> str:
+    """Orientation for long transcripts: how far along, and the projected time left.
+
+    Intentionally shows progress and pace only — NOT the running dismissal rate
+    or gate verdict. Surfacing the gate mid-review would let the reviewer steer
+    toward the threshold and corrupt the measurement it exists to take.
+    """
+    done = len(state.decisions)
+    remaining = state.total - done
+    bar = progress_bar(done, state.total, _PROGRESS_BAR_WIDTH)
+    pct = (done / state.total) if state.total else 1.0
+    eta = eta_seconds([d.seconds for d in state.decisions], remaining)
+    tail = f" | {format_duration(eta)} left" if eta is not None else ""
+    return f" {bar} {pct:.0%}{tail}"
 
 
 def _safe_add(stdscr, row: int, text: str, attr: int) -> None:

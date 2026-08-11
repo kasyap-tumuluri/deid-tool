@@ -31,11 +31,18 @@ One JSON object per line:
 
 ## Events written today
 
+- **`detect`** — after a live detection run (not on a cache hit): highlight count,
+  timings, cache path.
 - **`review`** — after a review (partial or complete): highlight/keep/dismiss
   counts, dismissal rate, gate result, and the report path.
 - **`redact`** — after writing a de-identified transcript: kept-span count, output
   path, and the SHA-256 of the redacted file (so the artifact can be verified
   later).
+
+Every event's `details` also carries **`pipeline_pin`** — the vendored
+`vendor/pipeline` commit active when the event ran (`instrument/provenance.py`),
+so each record names the detector version. It is `null` if the pin can't be read
+(e.g. not a git checkout); reading it never fails the run.
 
 ## Tamper-evidence
 
@@ -51,6 +58,22 @@ An empty or absent trail verifies as intact. The chain proves the log has not be
 altered since each event was appended; it is not a signature (a party who can
 rewrite the whole file could recompute every hash) — for that, copy the trail to
 append-only or write-once storage.
+
+**Tail caveat.** An entry is protected by its *successor* committing to its hash,
+so the **last (or a lone) entry's content is not yet chain-protected** — editing it
+is only detectable once another event is appended after it. Verification of the tip
+requires an external anchor (the append-only storage above, or noting the head hash
+elsewhere).
+
+## CLI
+
+```
+python review.py verify [--output-dir DIR]
+```
+
+Prints the event count and whether the chain is intact; exits `1` (with
+`CHAIN BROKEN — <reason>` on stderr) if any entry with a successor was edited,
+reordered, or deleted.
 
 ## Boundaries
 

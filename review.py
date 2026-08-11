@@ -3,7 +3,8 @@
     python review.py detect data/transcripts/foo.txt   # run pipeline, cache highlights
     python review.py review data/transcripts/foo.txt   # review cached highlights (TUI)
     python review.py run    data/transcripts/foo.txt   # detect (cache-aware) + review
-    python review.py redact data/transcripts/foo.txt   # write de-identified .txt from the review
+    python review.py redact data/transcripts/foo.txt   # write de-identified output from the review
+    python review.py verify                             # check the audit trail's chain integrity
 
 Everything reads and writes locally. ABSOLUTE RULE: no transcript text leaves
 the machine — detection is spaCy in-process plus Ollama on 127.0.0.1.
@@ -16,11 +17,13 @@ import json
 import sys
 import time
 
-from instrument.audit import append_event
+from instrument.audit import append_event, read_trail, verify_trail
 from instrument.detection import DetectionRun, load_run, run_detection, save_run
 from instrument.ingest import Transcript, load_transcript
 from instrument.metrics import build_report, write_report
-from instrument.redact import redact_report, write_redacted
+from instrument.provenance import pipeline_pin
+from instrument.redact import redact_report, spans_from_decisions, write_redacted
+from instrument.redact_docx import write_redacted_docx
 from instrument.resume import latest_report_path, load_resume_state
 from instrument.session import KEEP, ReviewState, is_done
 
@@ -43,6 +46,20 @@ def _detect(transcript: Transcript, output_dir: str) -> DetectionRun:
     run = run_detection(transcript, progress=progress)
     print()
     path = save_run(run, transcript, output_dir=output_dir)
+    append_event(
+        output_dir=output_dir,
+        event="detect",
+        doc_id=transcript.doc_id,
+        text_sha256=run.text_sha256,
+        details={
+            "highlights": len(run.highlights),
+            "direct_seconds": run.direct_seconds,
+            "llm_seconds": run.llm_seconds,
+            "llm_chunks": run.llm_chunks,
+            "pipeline_pin": pipeline_pin(),
+            "cache_path": path,
+        },
+    )
     print(
         f"  {len(run.highlights)} highlights"
         f" (direct {run.direct_seconds}s, llm {run.llm_seconds}s over {run.llm_chunks} chunks)"
@@ -107,6 +124,7 @@ def _review(transcript: Transcript, run: DetectionRun, output_dir: str, *, resum
             "dismissal_rate": totals["dismissal_rate"],
             "gate_exceeded": gate["exceeded"],
             "report_path": path,
+            "pipeline_pin": pipeline_pin(),
         },
     )
     print(f"\n{'PARTIAL ' if aborted else ''}review of {transcript.doc_id}:")
@@ -133,15 +151,12 @@ def _print_source_breakdown(per_source: dict) -> None:
         )
 
 
-def _redact(transcript: Transcript, output_dir: str) -> int:
-    """Write a de-identified transcript from the latest COMPLETE review.
-
-    Only KEEP verdicts (identifiers the human confirmed) are replaced; a partial
-    review is refused so nothing ships half-redacted."""
-    path = latest_report_path(transcript.doc_id, output_dir=output_dir)
+def _load_complete_report(doc_id: str, output_dir: str):
+    """The newest COMPLETE review report, or (None, exit_code) with the reason printed."""
+    path = latest_report_path(doc_id, output_dir=output_dir)
     if path is None:
         print("error: no review report for this transcript — run `review` first", file=sys.stderr)
-        return 2
+        return None, None
     with open(path, encoding="utf-8") as f:
         report = json.load(f)
     if not report.get("complete"):
@@ -150,6 +165,31 @@ def _redact(transcript: Transcript, output_dir: str) -> int:
             "(`review --resume`) before redacting",
             file=sys.stderr,
         )
+        return None, None
+    return report, path
+
+
+def _write_docx_copy(transcript: Transcript, report: dict, output_dir: str) -> str:
+    """A .docx source deserves a .docx deliverable — same redactions, structure kept.
+
+    The flat .txt stays the canonical hashed artifact; this is the archivable copy."""
+    return write_redacted_docx(
+        transcript.path,
+        transcript.doc_id,
+        spans_from_decisions(report.get("decisions", ())),
+        output_dir=output_dir,
+        expected_text=transcript.text,
+    )
+
+
+def _redact(transcript: Transcript, output_dir: str) -> int:
+    """Write a de-identified transcript from the latest COMPLETE review.
+
+    Only KEEP verdicts (identifiers the human confirmed) are replaced; a partial
+    review is refused so nothing ships half-redacted. A .docx source also gets a
+    structure-preserving .docx alongside the plain-text output."""
+    report, path = _load_complete_report(transcript.doc_id, output_dir)
+    if report is None:
         return 2
 
     try:
@@ -160,26 +200,59 @@ def _redact(transcript: Transcript, output_dir: str) -> int:
 
     out = write_redacted(redacted, transcript.doc_id, output_dir=output_dir)
     kept = sum(1 for d in report["decisions"] if d["verdict"] == KEEP)
+    details = {
+        "kept_spans": kept,
+        "output_path": out,
+        "output_sha256": hashlib.sha256(redacted.encode("utf-8")).hexdigest(),
+        "source_report": path,
+        "pipeline_pin": pipeline_pin(),
+    }
+
+    docx_error = None
+    if transcript.path.lower().endswith(".docx"):
+        try:
+            details["docx_path"] = _write_docx_copy(transcript, report, output_dir)
+        except ValueError as e:
+            docx_error = str(e)
+            details["docx_error"] = docx_error
+
     append_event(
         output_dir=output_dir,
         event="redact",
         doc_id=transcript.doc_id,
         text_sha256=hashlib.sha256(transcript.text.encode("utf-8")).hexdigest(),
-        details={
-            "kept_spans": kept,
-            "output_path": out,
-            "output_sha256": hashlib.sha256(redacted.encode("utf-8")).hexdigest(),
-            "source_report": path,
-        },
+        details=details,
     )
     print(f"redacted {kept} kept span(s) -> {out}")
+    if "docx_path" in details:
+        print(f"  structured copy -> {details['docx_path']}")
+    if docx_error:
+        # The .txt is written and recorded; only the structured copy failed.
+        print(f"error: .docx copy failed — {docx_error}", file=sys.stderr)
+        return 2
     return 0
+
+
+def _verify(output_dir: str) -> int:
+    """Report audit-trail integrity for a run (chain intact / tampered)."""
+    events = read_trail(output_dir)
+    print(f"audit trail: {len(events)} event(s)")
+    ok, reason = verify_trail(output_dir)
+    if ok:
+        print("  chain OK — no tampering detected")
+        return 0
+    print(f"  CHAIN BROKEN — {reason}", file=sys.stderr)
+    return 1
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="DECISION GATE measurement instrument")
-    parser.add_argument("command", choices=("detect", "review", "run", "redact"))
-    parser.add_argument("transcript", help="path to a plain .txt transcript")
+    parser.add_argument("command", choices=("detect", "review", "run", "redact", "verify"))
+    parser.add_argument(
+        "transcript",
+        nargs="?",
+        help="path to a plain .txt transcript (not needed for `verify`)",
+    )
     parser.add_argument("--output-dir", default=DEFAULT_OUTPUT_DIR)
     parser.add_argument(
         "--resume",
@@ -187,6 +260,13 @@ def main(argv=None) -> int:
         help="continue from the latest saved (partial) review of this transcript",
     )
     args = parser.parse_args(argv)
+
+    if args.command == "verify":
+        return _verify(args.output_dir)
+
+    if args.transcript is None:
+        print(f"error: `{args.command}` requires a transcript path", file=sys.stderr)
+        return 2
 
     try:
         transcript = load_transcript(args.transcript)
