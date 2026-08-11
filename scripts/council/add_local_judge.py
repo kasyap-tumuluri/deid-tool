@@ -15,6 +15,13 @@ identical); --rubric-file swaps in another FIXED rubric (e.g. HIPAA Safe Harbor)
 so the same tested judging path yields a comparable council under a different
 policy, and --out-dir keeps those verdicts in a separate namespace. Re-run
 analyze.py (pointed at the same --out-dir) afterward to fold the judge in.
+
+Crash-safe: verdicts are appended to a per-model checkpoint file
+(<out-dir>/.ckpt_local_<model>.jsonl) as each item is judged, not held in
+memory until the end. If the process dies mid-run (killed, OOM, network drop),
+re-running the identical command resumes from the last checkpointed item
+instead of re-judging the whole sample. The checkpoint is deleted once the
+final local_<model>.json is written.
 """
 import argparse
 import json
@@ -58,12 +65,28 @@ def ask(model, item, rubric):
     return m.group(1).lower() if m else "unparsed"
 
 
+def load_checkpoint(ckpt_path):
+    """Verdicts already judged and flushed to disk in a prior (killed) run."""
+    done = {}
+    if os.path.exists(ckpt_path):
+        with open(ckpt_path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                rec = json.loads(line)
+                done[rec["id"]] = rec["verdict"]
+    return done
+
+
 def main():
     ap = argparse.ArgumentParser(description="Judge the council sample with one local model")
     ap.add_argument("model", help="ollama model, e.g. gemma2:9b")
     ap.add_argument("--rubric-file", help="path to a fixed rubric prompt; default = F2 rubric")
     ap.add_argument("--out-dir", default=COUNCIL, help="where to write local_<model>.json")
     ap.add_argument("--sample", default=os.path.join(COUNCIL, "council_sample.json"))
+    ap.add_argument("--progress-every", type=int, default=50,
+                     help="print a progress line every N judged items (0 = silent)")
     args = ap.parse_args()
 
     rubric = open(args.rubric_file, encoding="utf-8").read() if args.rubric_file else DEFAULT_RUBRIC
@@ -71,25 +94,51 @@ def main():
 
     items = json.load(open(args.sample))
     blind = [{k: v for k, v in it.items() if k != "_my_verdict"} for it in items]
-    results, keep, dismiss, bad = [], 0, 0, 0
-    for it in blind:
-        try:
-            v = ask(args.model, it, rubric)
-        except Exception as e:  # noqa: BLE001
-            v = "unparsed"
-            print(f"  id={it['id']} error: {e}", file=sys.stderr)
-        if v == "unparsed":
-            bad += 1
-            v = "keep"  # conservative default for a de-id tool
-        keep += v == "keep"
-        dismiss += v == "dismiss"
-        results.append({"id": it["id"], "verdict": v})
 
-    path = os.path.join(args.out_dir, f"local_{args.model.replace(':', '_').replace('.', '')}.json")
-    with open(path, "w") as f:
+    tag = args.model.replace(":", "_").replace(".", "")
+    out_path = os.path.join(args.out_dir, f"local_{tag}.json")
+    ckpt_path = os.path.join(args.out_dir, f".ckpt_local_{tag}.jsonl")
+
+    done = load_checkpoint(ckpt_path)
+    if done:
+        print(f"resuming {args.model}: {len(done)}/{len(blind)} already checkpointed "
+              f"({os.path.relpath(ckpt_path, REPO)})")
+
+    bad = 0
+    judged_this_run = 0
+    with open(ckpt_path, "a", encoding="utf-8") as ckpt_f:
+        for it in blind:
+            if it["id"] in done:
+                continue
+            try:
+                v = ask(args.model, it, rubric)
+            except Exception as e:  # noqa: BLE001
+                v = "unparsed"
+                print(f"  id={it['id']} error: {e}", file=sys.stderr)
+            if v == "unparsed":
+                bad += 1
+                v = "keep"  # conservative default for a de-id tool
+            done[it["id"]] = v
+            ckpt_f.write(json.dumps({"id": it["id"], "verdict": v}) + "\n")
+            ckpt_f.flush()
+            os.fsync(ckpt_f.fileno())
+            judged_this_run += 1
+            if args.progress_every and judged_this_run % args.progress_every == 0:
+                print(f"  {args.model}: {len(done)}/{len(blind)} judged "
+                      f"({judged_this_run} this run)")
+
+    results = [{"id": it["id"], "verdict": done[it["id"]]} for it in blind]
+    keep = sum(r["verdict"] == "keep" for r in results)
+    dismiss = sum(r["verdict"] == "dismiss" for r in results)
+
+    tmp_path = out_path + ".tmp"
+    with open(tmp_path, "w") as f:
         json.dump(results, f, indent=2)
+    os.replace(tmp_path, out_path)
+    os.remove(ckpt_path)
+
     print(f"{args.model}: keep {keep}, dismiss {dismiss}, unparsed->keep {bad}, "
-          f"total {len(results)} -> {os.path.relpath(path, REPO)}")
+          f"total {len(results)} -> {os.path.relpath(out_path, REPO)}")
     print(f"now re-run: .venv/bin/python scripts/council/analyze.py --council-dir {os.path.relpath(args.out_dir, REPO)}")
 
 
