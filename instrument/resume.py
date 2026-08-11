@@ -23,8 +23,9 @@ from instrument.session import Decision, ReviewState, resume_session
 def latest_report_path(doc_id: str, *, output_dir: str) -> Optional[str]:
     """Newest saved review report for the document, or None.
 
-    Report filenames embed a UTC timestamp (metrics.write_report), so the
-    lexicographically greatest path is the most recent.
+    Report filenames embed a fixed-width UTC timestamp (metrics.write_report),
+    and that writer never reuses a stamp, so the lexicographically greatest path
+    is always the most recent.
     """
     paths = glob.glob(os.path.join(output_dir, f"{doc_id}.review-*.json"))
     return max(paths) if paths else None

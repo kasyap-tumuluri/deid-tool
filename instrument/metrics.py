@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from statistics import mean, median
-from typing import Sequence
+from typing import Optional, Sequence
 
 from instrument.detection import Highlight
 from instrument.session import DISMISS, KEEP, ReviewState
@@ -95,11 +95,37 @@ def build_report(
     }
 
 
-def write_report(report: dict, *, output_dir: str) -> str:
-    """Write the report as local JSON; returns the file path."""
+# Fixed-width UTC stamp, microsecond resolution. Fixed width matters: it is what
+# makes lexicographic filename order equal chronological order, which
+# resume.latest_report_path relies on when it picks the newest report by max().
+REPORT_STAMP_FORMAT = "%Y%m%dT%H%M%S%fZ"
+
+
+def _report_path(output_dir: str, doc_id: str, when: datetime) -> str:
+    return os.path.join(output_dir, f"{doc_id}.review-{when.strftime(REPORT_STAMP_FORMAT)}.json")
+
+
+def write_report(report: dict, *, output_dir: str, now: Optional[datetime] = None) -> str:
+    """Write the report as local JSON; returns the file path.
+
+    A report is measurement data, so an existing one is never overwritten: if the
+    stamp is already taken, the filename advances by a microsecond until it is
+    free. That keeps every report both unique AND in chronological filename order
+    (second-resolution stamps silently clobbered a same-second predecessor).
+
+    The filename is an ordering key, not the record of when the review happened —
+    the authoritative time is ``reviewed_at`` in the body. ``now`` is injectable so
+    the path is deterministic in tests.
+    """
     os.makedirs(output_dir, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    path = os.path.join(output_dir, f"{report['doc']['doc_id']}.review-{stamp}.json")
+    doc_id = report["doc"]["doc_id"]
+    when = now or datetime.now(timezone.utc)
+
+    path = _report_path(output_dir, doc_id, when)
+    while os.path.exists(path):
+        when += timedelta(microseconds=1)
+        path = _report_path(output_dir, doc_id, when)
+
     with open(path, "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=2)
     return path

@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 
 from instrument.detection import Highlight
 from instrument.metrics import FP_GATE, build_report, write_report
+from instrument.resume import latest_report_path
 from instrument.session import DISMISS, KEEP, decide, new_session
 
 
@@ -101,3 +103,42 @@ def test_write_report_creates_json_file_locally(tmp_path):
     assert on_disk["doc"]["doc_id"] == "doc-deadbeef"
     assert on_disk["totals"]["highlights"] == 4
     assert "doc-deadbeef" in path and path.endswith(".json")
+
+
+# --- a report is measurement data: never overwrite one -------------------------
+
+
+def test_two_reports_in_the_same_instant_do_not_overwrite(tmp_path):
+    # Same clock reading for both writes — the second must not clobber the first.
+    when = datetime(2026, 8, 5, 14, 30, 22, 847193, tzinfo=timezone.utc)
+
+    first = write_report(_report((KEEP, KEEP, KEEP, KEEP)), output_dir=str(tmp_path), now=when)
+    second = write_report(_report((DISMISS, DISMISS, DISMISS, DISMISS)), output_dir=str(tmp_path), now=when)
+
+    assert first != second
+    assert len(list(tmp_path.glob("doc-deadbeef.review-*.json"))) == 2
+    assert json.loads(open(first).read())["totals"]["keeps"] == 4
+    assert json.loads(open(second).read())["totals"]["dismisses"] == 4
+
+
+def test_same_instant_reports_keep_chronological_filename_order(tmp_path):
+    # latest_report_path picks the lexicographic max, so the later write must
+    # sort after the earlier one even when the clock did not advance.
+    when = datetime(2026, 8, 5, 14, 30, 22, 847193, tzinfo=timezone.utc)
+
+    first = write_report(_report(), output_dir=str(tmp_path), now=when)
+    second = write_report(_report(), output_dir=str(tmp_path), now=when)
+
+    assert second > first
+    assert latest_report_path("doc-deadbeef", output_dir=str(tmp_path)) == second
+
+
+def test_report_filenames_sort_chronologically_across_seconds(tmp_path):
+    earlier = datetime(2026, 8, 5, 14, 30, 22, 999999, tzinfo=timezone.utc)
+    later = datetime(2026, 8, 5, 14, 30, 23, 0, tzinfo=timezone.utc)
+
+    a = write_report(_report(), output_dir=str(tmp_path), now=earlier)
+    b = write_report(_report(), output_dir=str(tmp_path), now=later)
+
+    assert b > a
+    assert latest_report_path("doc-deadbeef", output_dir=str(tmp_path)) == b
