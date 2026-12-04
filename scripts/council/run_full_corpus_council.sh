@@ -6,7 +6,7 @@
 # items), so the other nine land first and are already usable while it runs.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-VENV=/Users/kasyaptumuluri/Desktop/Projects/deid/deid-tool/.venv
+VENV="${VENV:-$PWD/.venv}"
 OUT=output/council_full
 LOG=$OUT/run.log
 
